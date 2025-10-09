@@ -7,7 +7,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.bind.support.WebExchangeBindException;
+import org.springframework.web.reactive.resource.NoResourceFoundException;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
 
 import java.io.IOException;
 import java.text.ParseException;
@@ -86,5 +88,14 @@ public class GlobalExceptionHandler {
                                                 .build();
 
         return ResponseEntity.internalServerError().body(apiError);
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public Mono<ResponseEntity<Void>> handleNoResourceFoundException(NoResourceFoundException ex) {
+        // Ignorar silenciosamente peticiones a favicon.ico u otros recursos estáticos inexistentes
+        if (ex.getMessage() != null && ex.getMessage().contains("favicon.ico")) {
+            return Mono.just(ResponseEntity.notFound().build());
+        }
+        return Mono.just(ResponseEntity.status(HttpStatus.NOT_FOUND).build());
     }
 }
