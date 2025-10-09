@@ -82,8 +82,8 @@ public class ParisParser implements IParisParser {
                                                                               .collect(Collectors.toList());
         product.setImages(images);
 
-        Element oldPriceEl = container.selectFirst(".price-old");
-        product.setPriceOld(oldPriceEl != null ? (BigDecimal.valueOf(Long.parseLong(oldPriceEl.text()))) : null);
+        Element oldPriceEl = container.selectFirst("div[data-testid='paris-pod-price'] span");
+        product.setPriceOld(oldPriceEl != null ? (BigDecimal.valueOf(Long.parseLong(oldPriceEl.text().replaceAll("[^\\d]", "")))) : null);
 
         boolean isAvailable = container.selectFirst("a[href]") != null;
         product.setAvailability(isAvailable ? "Available" : "Out of Stock");

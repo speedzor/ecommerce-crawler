@@ -203,6 +203,7 @@ public class ParisSeleniumParser implements IParisParser {
                 By.cssSelector("[class*='productsCount']"),
                 By.cssSelector("[class*='products-count']"),
                 By.cssSelector("span[data-testid='productsCount-loading']")
+
         );
         for (By by : selectors) {
             try {
@@ -297,8 +298,9 @@ public class ParisSeleniumParser implements IParisParser {
         }
         product.setImages(images);
 
-        WebElement oldPriceEl = firstOrNull(container, By.cssSelector(".price-old"));
-        product.setPriceOld(oldPriceEl != null ? BigDecimal.valueOf(parseDigits(oldPriceEl.getText())) : null);
+        List<WebElement> oldPriceEls = container.findElements(By.xpath(".//div[@data-testid='paris-pod-price']//span[contains(@class,'ui-line-through')]"));
+        String oldPriceText = oldPriceEls.isEmpty() ? "" : oldPriceEls.get(0).getAttribute("textContent").replaceAll("[^\\d]", "");
+        product.setPriceOld(oldPriceText.isEmpty() ? BigDecimal.ZERO : new BigDecimal(oldPriceText));
 
         WebElement link = firstOrNull(container, By.cssSelector("a[href]"));
         product.setAvailability(link != null ? "Available" : "Out of Stock");
