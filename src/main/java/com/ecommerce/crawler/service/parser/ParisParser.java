@@ -63,6 +63,11 @@ public class ParisParser implements IParisParser {
         return categoryModel;
     }
 
+    @Override
+    public String engine() {
+        return "jsoup";
+    }
+
     private ResponseProductDto mapElementToProductoData(Element container) {
 
         ResponseProductDto product = new ResponseProductDto();

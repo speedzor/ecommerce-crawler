@@ -8,14 +8,19 @@ import com.ecommerce.crawler.entity.Product;
 import com.ecommerce.crawler.entity.ProductImage;
 import com.ecommerce.crawler.repository.ProductRepository;
 import com.ecommerce.crawler.service.parser.IParisParser;
+import com.ecommerce.crawler.service.parser.ParisParserFactory;
+import com.ecommerce.crawler.model.ParserMode;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Value;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -25,29 +30,61 @@ public class CategoryParisService {
     private final ProductRepository productRepository;
     private final List<IParisParser> parisParsers;
 
+    @Value("${crawler.paris.parser}")
+    private String parisParserStrategy;
+
+    @Value("${selenium.min.products.per.page}")
+    private int configuredProductsPerPage;
+
+    @Value("${crawler.page-delay-millis}")
+    private long pageDelayMillis;
+
     public ResponseCategoryDto crawlCategory(RequestCategoryDto requestCategoryDto) {
 
         log.info("Method 'Service - crawlCategory': Init.");
 
         log.info("Generating product data extraction for URL: {}", requestCategoryDto.getUrl());
-        IParisParser parser = parisParsers.stream()
+        List<IParisParser> candidates = parisParsers.stream()
                 .filter(p -> p.supportsUrl(requestCategoryDto.getUrl()))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("No parser found for URL: " + requestCategoryDto.getUrl()));
+                .toList();
+        if (candidates.isEmpty()) {
+            throw new IllegalArgumentException("No parser found for URL: " + requestCategoryDto.getUrl());
+        }
+
+        ParserMode mode = ParserMode.from(parisParserStrategy);
+        IParisParser parser = new ParisParserFactory().select(candidates, mode);
 
         int currentPage = 1;
         int totalPages;
 
         try {
+            log.info("[CategoryParis] Using parser engine: {}", parser.engine());
             Category firstPage = parser.parseCategoryPage(requestCategoryDto.getUrl(), currentPage);
             List<ResponseProductDto> allProducts = new ArrayList<>(firstPage.getProducts());
 
-            totalPages = firstPage.getTotalPages() == 0 ? 1 : firstPage.getTotalPages();
-//            log.info("Page {} of {} - products: {}", currentPage, totalPages, firstPage.getProducts().size());
+            int perPage = firstPage.getProductsPerPage() > 0 ? firstPage.getProductsPerPage() : configuredProductsPerPage;
+            if (perPage <= 0) perPage = 30;
+            int computedTotalPages = (int) Math.ceil((double) firstPage.getTotalProducts() / (double) perPage);
+            if (computedTotalPages > 0) {
+                totalPages = computedTotalPages;
+                log.info("[CategoryParis] totalPages computed from totalProducts={} and perPage={} => {}", firstPage.getTotalProducts(), perPage, totalPages);
+            } else {
+                totalPages = firstPage.getTotalPages() == 0 ? 1 : firstPage.getTotalPages();
+                log.info("[CategoryParis] totalPages from parser metadata => {}", totalPages);
+            }
+            log.info("[CategoryParis] Page {} of {} - products: {} (total expected: {})", currentPage, totalPages, firstPage.getProducts().size(), firstPage.getTotalProducts());
 
             for (currentPage = 2; currentPage <= totalPages; currentPage++) {
+                if (pageDelayMillis > 0) {
+                    try {
+                        log.debug("[CategoryParis] Waiting {} ms before page {}", pageDelayMillis, currentPage);
+                        Thread.sleep(pageDelayMillis);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 Category nextPage = parser.parseCategoryPage(requestCategoryDto.getUrl(), currentPage);
-//                log.info("Page {} of {} - products: {}", currentPage, totalPages, nextPage.getProducts().size());
+                log.info("[CategoryParis] Page {} of {} - products: {}", currentPage, totalPages, nextPage.getProducts().size());
                 allProducts.addAll(nextPage.getProducts());
             }
 
@@ -59,9 +96,9 @@ public class CategoryParisService {
             result.setTotalPages(totalPages);
             result.setTotalProducts(firstPage.getTotalProducts());
             result.setTotalProductsExtracted(allProducts.size());
-            result.setMessage(firstPage.getTotalProducts() == allProducts.size() ? "Synchronous extraction with the JSOUP tool" : "Asynchronous extraction, test with Selenium tool");
+            result.setMessage(String.format("Engine=%s", parser.engine()));
 
-            log.info("Full extraction: {} saved products", allProducts.size());
+            log.info("[CategoryParis] Full extraction: {} listed products (expected: {})", allProducts.size(), firstPage.getTotalProducts());
             return result;
 
         } catch (Exception e) {
@@ -72,9 +109,32 @@ public class CategoryParisService {
 
     @Transactional
     private void saveAllProducts(List<ResponseProductDto> productDtos) {
+        int totalListed = productDtos != null ? productDtos.size() : 0;
+        int savedCount = 0;
+        int omittedDuplicate = 0;
+        int omittedInvalidSku = 0;
+
+        Set<String> seenSkus = new HashSet<>();
+
         for (ResponseProductDto dto : productDtos) {
-            if (productRepository.existsBySku(dto.getSku())) {
-                log.debug("Existing product, omitted: {}", dto.getSku());
+            String rawSku = dto.getSku();
+            String sku = rawSku != null ? rawSku.trim() : null;
+
+            if (sku == null || sku.isEmpty()) {
+                omittedInvalidSku++;
+                log.debug("Invalid SKU, omitted (null/blank)");
+                continue;
+            }
+
+            if (!seenSkus.add(sku)) {
+                omittedDuplicate++;
+                log.debug("Duplicate in batch, omitted: {}", sku);
+                continue;
+            }
+
+            if (productRepository.existsBySku(sku)) {
+                omittedDuplicate++;
+                log.debug("Existing product, omitted: {}", sku);
                 continue;
             }
 
@@ -87,7 +147,11 @@ public class CategoryParisService {
             }
 
             productRepository.save(product);
+            savedCount++;
         }
+
+        log.info("[CategoryParis] Save summary -> listed: {}, saved: {}, duplicates_omitted: {}, invalidSku_omitted: {}",
+                totalListed, savedCount, omittedDuplicate, omittedInvalidSku);
     }
 
     private Product mapDtoToProduct(ResponseProductDto dto) {
